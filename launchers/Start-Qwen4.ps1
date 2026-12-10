@@ -215,7 +215,18 @@ try {
         if ([Math]::Abs($LoraScale - 1.0) -lt 1e-6) {
             $serverArgs += @('--lora', $LoraPath)
         } else {
-            $serverArgs += @('--lora-scaled', $LoraPath, ([string]$LoraScale).Replace(',', '.'))
+            # llama.cpp splits --lora-scaled on ':', so make path relative to $root (avoiding 'D:\' drive colon)
+            $relLora = $LoraPath
+            if ($LoraPath.StartsWith($root, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $relLora = $LoraPath.Substring($root.Length).TrimStart('\', '/')
+            }
+            if ($relLora -match ':') {
+                Write-Warning "Cannot pass absolute Windows drive path to --lora-scaled (colon conflict); loading at scale 1.0 via --lora."
+                $serverArgs += @('--lora', $LoraPath)
+            } else {
+                $scaleStr = ([string]$LoraScale).Replace(',', '.')
+                $serverArgs += @('--lora-scaled', ($relLora + ':' + $scaleStr))
+            }
         }
         Write-Host ('LoRA adapter: ' + $LoraPath + ' (scale=' + $LoraScale + ')') -ForegroundColor Cyan
     }
