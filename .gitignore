@@ -1,0 +1,23 @@
+# Build artifacts & binaries
+build*/
+*.exe
+*.dll
+*.lib
+*.obj
+*.pdb
+*.exp
+
+# Models, logs, caches
+models/
+logs/
+cache/
+temp/
+*.gguf
+*.bin
+*.log
+
+# Python / OS
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
