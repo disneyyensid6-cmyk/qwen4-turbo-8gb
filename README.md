@@ -1,12 +1,37 @@
 # Qwen4-35B-A3B Turbo for 8 GB VRAM
 
-**Run the 56.4B-parameter `Qwen4-35B-A3B` (+ 20B Engram PLE) model at 30–45 tok/s on a modest 8 GB GPU + 32 GB RAM + DRAM-less SATA SSD, with up to 128K context and zero quality loss.**
+> [!IMPORTANT]
+> **29 декабря 2026. Для сравнения ответов запустите `.\Qwen4-35B.bat -Repeatable`.** На оригинальной 256E при смешанной обработке промахов кеша порядок предыдущих запросов менял результат даже при нулевой температуре. В одной серии при доле CPU 0,50 совпали 5 из 54 пар, при нулевой доле все 54. Это проверка повторяемости. Одинаковый ответ тоже бывает ошибочным.
+>
+> **For comparisons use `-Repeatable`.** Hybrid MoE cache misses can make generation depend on request order. Normal 32K, 64K and 128K launches retain the previous speed settings (`0.72`). The controlled comparison tested `0.50` against `0`. [Test details and limits](benchmarks/RESULTS.md).
 
-> **RU / Кратко по-русски:** Сборка и патчи поверх `llama.cpp` (`b13098`, коммит `7b9a6d7`) для быстрого и стабильного запуска модели **Qwen4-35B-A3B** (35B MoE + 20B Engram) на обычном ПК с **8 ГБ видеопамяти (RTX 2060 SUPER)**, **32 ГБ ОЗУ** и недорогим **SATA SSD** — до **35–45 ток/с** на генерации, до **330 ток/с** на чтении промпта и с рабочим контекстом **32K / 64K / 128K** прямо в стандартном веб-интерфейсе `llama-server`.
+Windows launcher and patches for running [Qwen4-35B-A3B](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF) on 8 GB VRAM and 32 GB RAM. Based on `llama.cpp` b13098 (`7b9a6d7`). Speed depends on hardware, context, sampling and cache settings.
+
+### Как обновиться / Updating an existing installation
+
+1. Остановите свой запущенный `llama-server`. Закрытие вкладки браузера оставляет сервер работать.
+2. Замените [Start-Qwen4.ps1](launchers/Start-Qwen4.ps1) рядом с BAT-файлами. Если у вас уже стоит совместимая сборка Turbo с поддержкой `--moe-cache-cpu-share`, веса и движок скачивать заново не нужно.
+3. В PowerShell из папки запуска выберите **одну** команду.
+
+```powershell
+# Обычный чат / Normal chat
+.\Qwen4-35B.bat
+
+# Сравнение ответов / Text-only comparison
+.\Qwen4-35B.bat -Repeatable
+```
+
+**Для проверки** используйте один и тот же текст, одинаковую историю, шаблон и лимит ответа. Начинайте каждый опыт с чистого контекста. В клиенте задайте `temperature=0`, `seed=101`, `cache_prompt=false` и `chat_template_kwargs.enable_thinking=false`. Настройки клиента имеют приоритет. Профиль задаёт 4K и отключает MTP и обработку изображений. На тестовом стенде скорость снизилась примерно на 15%.
+
+**Existing users:** stop the previous server, replace the PowerShell launcher beside the BAT files and run the comparison command above. It sets 4K, Q8 KV, batch and microbatch 128, 33 CPU MoE layers, a 128 MiB MoE cache with CPU share zero, one slot, no MTP or vision, temperature 0 and seed 101. Keep client settings, weights and inputs fixed. Clear the slot between independent tests and disable prompt caching and thinking in the request. A busy port is rejected in comparison mode.
+
+**Если у вас [Guillotine 160E V2](https://huggingface.co/shpongleholic/Qwen4-35B-A3B-Guillotine-160E-GGUF)**, учитывайте её экспериментальный статус. В ней встречаются бессвязные ответы и ошибки с отрицаниями. Этот профиль предназначен для Turbo на llama.cpp. У PolyStrata свои настройки.
 
 ---
 
-## Highlights / Что удалось получить
+## Historical speed measurements / Архивные замеры скорости
+
+These figures describe the original performance runs. The comparison profile uses different settings.
 
 Tested on **RTX 2060 SUPER (8 GB, `sm_75`) + Core i3-12100F (4P/8T) + 32 GB DDR4 + DRAM-less SATA SSD** (Windows 11 Pro, CUDA 12.8):
 
@@ -38,7 +63,7 @@ Running `Qwen4-35B-A3B` (`UD-IQ4_XS` 2-split GGUF: MoE trunk + 11.5 GB 20B Engra
 - **WDDM Safe Host-Pinning Cap:** Prevents Windows `cudaMallocHost` from locking >50% of physical RAM (which triggers severe OS paging/freezes or `CUDA error 303`), capping pinned host RAM safely at `ram_total/2 - 4 GiB` (~12.2 GiB on 32 GB RAM).
 - **Reclaim Dead `blk.40` MTP Capacity:** Excludes the speculative draft layer `blk.40` from the main context's MoE VRAM cache budget, reclaiming **+124 MiB (~76 trunk expert slots)** on 8 GB GPUs.
 - **256-Expert Decay & Pinned Metadata:** Scales CRF decay half-life (`crf_half_life = 256`) for `n_expert >= 128`, pins `ids`/`slot_map` staging buffers, and coalesces small prefill H2D transfers (`prefill_d2d_min_run = 4`) to eliminate WDDM submission fragmentation.
-- **LoRA + MoE-Cache Speed Fix:** Stock `llama.cpp` disables hybrid `cpu_share` across all 40 MoE layers whenever *any* `--lora` adapter is attached. Our patch checks whether each layer's actual `*_exps` tensors carry a LoRA, preserving full `35–45 tok/s` speed when loading LoRA adapters on `output.weight`, attention, or shared-FFN weights!
+- **LoRA + MoE cache:** The patch checks whether each layer’s `*_exps` tensors carry a LoRA. This allows hybrid cache use on unaffected layers. Measure speed and repeatability for each adapter.
 
 ### 3. Sparse FlashAttention Dequant Kernels for `q8_0` & `q4_0` (`ggml/src/ggml-cuda/convert.cu`)
 - **Problem:** `Qwen4-35B-A3B` uses sparse top-k FlashAttention on full-attention layers. Upstream lacked packed `q8_0` row-dequant (breaking 32K MTP fast paths) and `q4_0` row-dequant (blocking `q4_0` KV cache at 64K and 128K).
@@ -89,7 +114,7 @@ Open a **Visual Studio 2022 x64 Native Tools Command Prompt** (or ensure `cl.exe
 .\scripts\apply_and_build.ps1 -WorkDir D:\AI\llama-qwen4-build -CudaArch 75-real
 ```
 
-Copy the resulting binaries from `D:\AI\llama-qwen4-build\build-sm75\bin\` (`llama-server.exe`, `llama.dll`, `ggml*.dll`, `mtmd.dll`) into your runtime folder's `bin\` directory alongside `launchers\Start-Qwen4.ps1`.
+Copy the BAT and PowerShell files from `launchers\` into your runtime folder. Put the built binaries (`llama-server.exe`, `llama.dll`, `ggml*.dll`, `mtmd.dll`) in its `bin\` subfolder. Keep `models\` next to `bin\`.
 
 ### 2. Run (Native `llama-server` Web UI on `http://127.0.0.1:8083`)
 
@@ -106,7 +131,7 @@ Qwen4-35B-64K.bat
 Qwen4-35B-128K.bat
 ```
 
-`Start-Qwen4.ps1` automatically queries free VRAM via `nvidia-smi` and calculates the optimal Windows-WDDM-safe `--moe-cache-mib` budget before launching. You can also pass `-LoraPath path\to\adapter.gguf -LoraScale 1.0` without losing MoE-cache speed.
+`Start-Qwen4.ps1` uses free VRAM from `nvidia-smi` to estimate the cache budget in normal mode. To load an adapter, pass `-LoraPath path\to\adapter.gguf -LoraScale 1.0`. For a baseline run, omit the adapter.
 
 ---
 
@@ -114,8 +139,8 @@ Qwen4-35B-128K.bat
 
 1. **Скачайте модель** `Qwen4-35B-A3B-UD-IQ4_XS` (оба файла: `00001-of-00002.gguf` и `00002-of-00002.gguf`) в папку `models\UD-IQ4_XS\`.
 2. **Соберите движок** через `scripts\apply_and_build.ps1`, указав архитектуру вашей видеокарты (`75-real` для RTX 2060/2070/2080, `86-real` для RTX 3060/3070/3080, `89-real` для RTX 4060/4070/4080).
-3. **Скопируйте** файлы из папки `bin\` рядом со скриптами из `launchers\`.
-4. **Запустите** `Qwen4-35B.bat` (32K), `Qwen4-35B-64K.bat` (64K) или `Qwen4-35B-128K.bat` (128K) — браузер сам откроет стандартный чат `llama-server` на `http://127.0.0.1:8083`.
+3. **Сложите** файлы из `launchers\` в папку запуска. Рядом с ними создайте подпапки `bin\` для файлов движка и `models\` для модели.
+4. **Запустите** `Qwen4-35B.bat` (32K), `Qwen4-35B-64K.bat` (64K) или `Qwen4-35B-128K.bat` (128K). Браузер сам откроет стандартный чат `llama-server` на `http://127.0.0.1:8083`.
 
 ---
 
