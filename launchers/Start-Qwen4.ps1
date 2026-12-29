@@ -12,7 +12,7 @@ param(
     [switch]$NoVision,
     [switch]$KeepReasoning,
     [int]$LauncherProcessId = 0,
-    [ValidateSet(8192, 16384, 32768, 65536, 131072)]
+    [ValidateSet(4096, 8192, 16384, 32768, 65536, 131072)]
     [int]$ContextSize = 32768,
     [ValidateSet('auto', 'q8_0', 'q4_0')]
     [string]$KvType = 'auto',
@@ -22,7 +22,7 @@ param(
     [double]$MoeCacheCpuShare = 0.72,
     [ValidateRange(0, 41)]
     [int]$NCpuMoe = 33,
-    [ValidateSet(0, 256, 512)]
+    [ValidateSet(0, 128, 256, 512)]
     [int]$UBatch = 0,
     [ValidateRange(1, 32)]
     [int]$Threads = 6,
@@ -33,10 +33,28 @@ param(
     [ValidateRange(0, 4096)]
     [int]$PleCacheMiB = 320,
     [ValidateRange(1, 64)]
-    [int]$PleCacheQD = 32
+    [int]$PleCacheQD = 32,
+    [switch]$Repeatable
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Repeatable) {
+    # Match the small, text-only comparison setup. Request sampling can override server defaults.
+    $ContextSize = 4096
+    $KvType = 'q8_0'
+    $UBatch = 128
+    $Threads = 6
+    $ThreadsBatch = 8
+    $NCpuMoe = 33
+    $MoeCacheMiB = 128
+    $MoeCacheCpuShare = 0
+    $MtpDraftMax = 0
+    $NoVision = $true
+    $KeepReasoning = $true
+    $env:LLAMA_MOE_MRI = '0'
+    $env:LLAMA_PLE_CACHE_MIB = '64'
+    $env:LLAMA_PLE_CACHE_QD = '32'
+}
 [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false)
 
 $root = $RootDir
@@ -151,6 +169,7 @@ try {
 
     $listeners = @(Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue)
     if ($listeners.Count -gt 0) {
+        if ($Repeatable) { throw ('Port ' + $Port + ' is busy. Stop the previous server before starting -Repeatable.') }
         $server = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $listeners[0].OwningProcess)
         if ($server.ExecutablePath -ine $exe) {
             throw ('Port ' + $Port + ' is already used by another program.')
@@ -163,6 +182,8 @@ try {
     if (-not $ownsLock) { throw 'Another local model instance is already holding the launcher lock.' }
 
     $log = Join-Path $root ('logs\Qwen4-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+    $batchSize = if ($Repeatable) { '128' } else { '512' }
+    $temperature = if ($Repeatable) { '0' } else { '1.0' }
     $serverArgs = @(
         '-m', $model,
         '--alias', 'Qwen4-35B-A3B',
@@ -176,12 +197,12 @@ try {
         '-np', '1',
         '-ctk', $effectiveKv,
         '-ctv', $effectiveKv,
-        '-b', '512',
+        '-b', $batchSize,
         '-ub', [string]$effectiveUBatch,
         '-t', [string]$Threads,
         '-tb', [string]$ThreadsBatch,
         '--jinja',
-        '--temp', '1.0',
+        '--temp', $temperature,
         '--top-p', '0.95',
         '--top-k', '20',
         '--min-p', '0.0',
@@ -195,10 +216,17 @@ try {
     }
 
     if ($effectiveMoeCache -gt 0) {
-        $serverArgs += @('-cmoe', '--moe-cache-mib', [string]$effectiveMoeCache)
-        if ($MoeCacheCpuShare -gt 0) {
-            $serverArgs += @('--moe-cache-cpu-share', ([string]$MoeCacheCpuShare).Replace(',', '.'))
+        if ($Repeatable) {
+            Write-Host 'Comparison profile: 4K text only, MTP off, temperature 0, seed 101. Check client settings.'
+            $serverArgs += @('-ncmoe', [string]$NCpuMoe, '--spec-type', 'none', '--cache-ram', '0', '--slots', '--seed', '101')
+        } else {
+            $serverArgs += '-cmoe'
+            if ($MoeCacheCpuShare -gt 0) {
+                Write-Warning 'Hybrid MoE cache can affect repeatability. For comparison tests restart with -Repeatable.'
+            }
         }
+        $serverArgs += @('--moe-cache-mib', [string]$effectiveMoeCache)
+        $serverArgs += @('--moe-cache-cpu-share', $MoeCacheCpuShare.ToString([System.Globalization.CultureInfo]::InvariantCulture))
     } else {
         $serverArgs += @('-ncmoe', [string]$NCpuMoe)
     }
