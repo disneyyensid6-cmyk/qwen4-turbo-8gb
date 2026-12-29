@@ -1,4 +1,21 @@
-# Verified Benchmarks — Qwen4-35B-A3B (+ 20B Engram) on 8 GB VRAM
+# Qwen4-35B-A3B on 8 GB VRAM
+
+## Request-order check on the original 256E · 2026-12-29
+
+Six prompts were each run three times per server process. We compared the first process with a process using a different request order. Matching each occurrence with all three occurrences of the same prompt gives 6 × 3 × 3 = 54 pairs. These are repeated comparisons of six prompts. A match requires identical response bytes and finish reason.
+
+| CPU share of MoE cache misses | Exact matches across orders | End-to-end tokens/s |
+| --- | ---: | ---: |
+| 0.50 | 5/54 | 19.72 to 20.12 |
+| 0 | 54/54 | 16.92 to 16.98 |
+
+At 0.50, replaying the same request order in a fresh process matched 18/18 positions. Changing the order exposed the difference. At zero, ordinary CPU offload was still active. The throughput cost was about 15% in this setup. This measures repeatability only. It does not measure accuracy, the 160E V2 model, PolyStrata or the usual 0.72 launch setting.
+
+Use [the comparison launcher](../README.md) with `-Repeatable` for the main server settings. The controlled run used 4096 tokens, Q8 KV, batch and microbatch 128, CPU threads 6/8, `-ncmoe 33`, 128 MiB MoE cache, 64 MiB PLE cache, QD 32, one slot, MTP off, temperature 0, seed 101, thinking off and fresh request contexts. Hold all settings fixed while changing only CPU share in a direct server run. The preset itself forces zero.
+
+## Historical performance runs
+
+The following tables record earlier speed tests with different settings. Their generation rates are separate from the end-to-end timings above.
 
 ## Test Hardware & Model
 
@@ -40,4 +57,4 @@
 ## Bit-Exact Verification of Direct Engram IOCP Cache
 
 Tested with `LLAMA_PLE_CACHE_VERIFY=1` comparing the 4-way set-associative `320 MiB` row cache + `FILE_FLAG_NO_BUFFERING | FILE_FLAG_OVERLAPPED` IOCP reader against direct raw file reads:
-- `max_abs_diff = 0` (bit-identical `IQ4_NL` blocks, zero quality loss).
+- `max_abs_diff = 0` (bit-identical `IQ4_NL` blocks in this cache check only).
